@@ -1,5 +1,6 @@
 name: "Release new ext"
 
+# PRs build only. main pushes, manual runs on main and release tags publish images.
 on:
   release:
     types:
@@ -7,6 +8,9 @@ on:
   pull_request:
     branches:
       - 'main'
+  push:
+    branches:
+      - "main"
   workflow_dispatch:
 
 concurrency:
@@ -16,12 +20,18 @@ concurrency:
 env:
   REGISTRY: public.ecr.aws/b2h7a5c4/chaintable
   IMAGE: zksync-era
-  CHAINS: "lens abstract sophon zksync-era"
+  CHAINS: "lens abstract zksync-era"
   DOCKERFILE: docker/external-node/Dockerfile
   AWS_REGION: us-east-1
+  # Trusted only for main and release tags.
+  AWS_ROLE_ARN: arn:aws:iam::294354037686:role/chaintable-zksync-era-ecr-public-publish
 
 jobs:
   build-artifacts:
+    if: |
+      github.event_name == 'pull_request' ||
+      (github.event_name == 'release' && startsWith(github.ref, 'refs/tags/v')) ||
+      ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main')
     strategy:
       fail-fast: false
       matrix:
@@ -49,12 +59,14 @@ jobs:
           fi
 
       - name: Configure AWS Credentials
+        if: github.event_name != 'pull_request'
         uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
         with:
-          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          role-to-assume: ${{ env.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
 
       - name: Login to Amazon ECR
+        if: github.event_name != 'pull_request'
         id: login-ecr
         uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2.2.0
         with:
@@ -64,9 +76,10 @@ jobs:
         run: |
           git submodule update --init
           docker build -t ${REGISTRY}/${IMAGE}:${{ matrix.arch }}-${REVISION} -f ${DOCKERFILE} .
-          docker push ${REGISTRY}/${IMAGE}:${{ matrix.arch }}-${REVISION}
+          [[ "$GITHUB_EVENT_NAME" == pull_request ]] || docker push ${REGISTRY}/${IMAGE}:${{ matrix.arch }}-${REVISION}
 
   merge-docker-manifest:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu2404-linux-x86-64-16c
     needs: build-artifacts
     permissions:
@@ -89,7 +102,7 @@ jobs:
       - name: Configure AWS Credentials
         uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
         with:
-          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          role-to-assume: ${{ env.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
 
       - name: Login to Amazon ECR
